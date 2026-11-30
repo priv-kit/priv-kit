@@ -55,7 +55,11 @@ Remap 随 AAR 生成隐藏类型和回调所需的 consumer rules。`:hidden-api
 
 ## UserService
 
-实例由 `serviceClassName + tag` 标识，tag 默认为 `null`，省略类名时使用内置 Binder 转发。默认 `EMBEDDED` 共用特权服务端；`INHERIT` 启动继承 UID 的独立进程。指定 UID 限于 root、system、shell，以使用特权 Provider 握手。身份切换由系统调用判定权限，SELinux 域保持继承；切换时清空补充组，shell 则尽力采用 adbd 的补充组。
+实例由 `serviceClassName + tag` 标识，tag 默认为 `null`，省略类名时使用内置 Binder 转发。默认 `EMBEDDED` 共用特权服务端；`INHERIT` 启动继承 UID 的独立进程。指定 UID 限于 root、system、shell，以使用特权 Provider 握手。同 UID 直接运行 `app_process`；跨 UID 由 native starter 切换真实、有效和保存的 UID/GID，SELinux 域保持继承。
+
+跨 UID 启动保留原补充组，将原真实、有效、保存 GID 和目标 GID 合并去重。system 尽力合并现有 `system_server` 的补充组；shell 优先合并 adbd 的实际补充组，无法读取时采用对应 API 版本的 AOSP 列表，不启动或停止 adbd，不修改调试状态。AOSP 基础列表来自 Android 8.0 的 `system/core/adb/daemon/main.cpp`；8.1（API 27）增加 UHID，12（API 31）增加 EXT_DATA_RW/EXT_OBB_RW，12L（API 32）增加 READTRACEFS，已核对至 Android 17。固定列表不包含未知的厂商扩展。
+
+切到非 root UID 时，starter 保存原 permitted capabilities，通过 `PR_SET_KEEPCAPS` 保留降 UID 后的能力，再恢复可用能力到 effective 集合，并在 bounding set 允许的范围内补入 inheritable、提升 ambient，使能力跨 `exec` 进入 `app_process`。不主动削减 bounding set；内核或策略不允许保留的能力会记录诊断，身份切换失败则终止启动。这是保留父进程权限的 UID 切换，不是重建标准 shell 或 system_server 的完整权限环境。
 
 `bindUserService(spec, daemon = false)` 创建或复用实例；标识和 process 相同时只更新 daemon 策略。非 daemon 实例在最后一个连接释放或 owner 死亡时销毁，daemon 实例继续保留。`peekUserService()` 仅连接标识和 process 匹配的已有实例，保留策略，否则返回 `null`。`stopUserService()` 停止整个实例；服务端退出时所有实例结束。
 

@@ -47,7 +47,7 @@ try {
 
 切换 UID 通常需要 root 权限，失败时 `bindUserService()` 会抛出异常。进程保留服务端的 SELinux 域。
 
-切换到 shell 时，启动器会尝试复制 adbd 的补充用户组。如果 adbd 未运行或不可读取，仍会以空补充组列表继续启动；依赖这些用户组的操作可能失败。
+切换时会尽量保留原有权限并补充目标身份的附加组。
 
 ## 解决 root 调用 getShortcuts 的包身份错误 {#launcherapps-shortcuts}
 

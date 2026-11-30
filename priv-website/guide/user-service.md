@@ -47,7 +47,7 @@ System service lookup runs in the app process by default; UserService forwards t
 
 Changing UID usually requires root privileges; `bindUserService()` throws if it fails. The process keeps the server’s SELinux domain.
 
-When switching to shell, the launcher tries to copy adbd’s supplementary groups. If adbd is unavailable or unreadable, startup continues without supplementary groups; operations that need those groups may fail.
+UID changes attempt to retain existing privileges and add the target identity’s supplementary groups.
 
 ## Fix root package identity failures in getShortcuts {#launcherapps-shortcuts}
 

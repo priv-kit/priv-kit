@@ -10,15 +10,18 @@
 #include <sys/types.h>
 #include <unistd.h>
 
+#include "priv_kit_common.h"
+
 import privkit.user_service;
 
 namespace {
 
 constexpr size_t MAX_CLASSPATH_LENGTH = 8192;
 constexpr size_t MAX_SPLIT_APK_COUNT = 128;
-constexpr uid_t ROOT_UID = 0;
-constexpr uid_t SYSTEM_UID = 1000;
-constexpr uid_t SHELL_UID = 2000;
+constexpr size_t PROCESS_COMM_CAPACITY = 16;
+constexpr uint64_t FNV1A_OFFSET_BASIS = UINT64_C(14695981039346656037);
+constexpr uint64_t FNV1A_PRIME = UINT64_C(1099511628211);
+constexpr uint64_t SCOPED_PROCESS_HASH_MASK = UINT64_C(0xffffffffffff);
 constexpr int UNSUPPORTED_UID_EXIT_CODE = 8;
 constexpr int STOP_EXISTING_SERVER_FAILED_EXIT_CODE = 9;
 constexpr const char *DEFAULT_MAIN_CLASS = "priv.kit.core.internal.server.PrivilegeServerMain";
@@ -28,17 +31,10 @@ constexpr const char *SCOPED_PROCESS_TOKEN_FORMAT = "pk-%012llx";
 constexpr const char *ENV_OWNER_USER_ID = "PRIV_KIT_OWNER_USER_ID";
 constexpr const char *STOP_EXISTING_SERVER_FAILED_MARKER = "PRIV_KIT_STARTER_STOP_EXISTING_SERVER_FAILED";
 
-constexpr bool is_supported_starter_uid(uid_t uid) { return uid == ROOT_UID || uid == SYSTEM_UID || uid == SHELL_UID; }
-
-static_assert(is_supported_starter_uid(ROOT_UID));
-static_assert(is_supported_starter_uid(SYSTEM_UID));
-static_assert(is_supported_starter_uid(SHELL_UID));
-static_assert(!is_supported_starter_uid(1001));
-
 struct StarterConfig {
   char classpath[MAX_CLASSPATH_LENGTH] = {};
   char process_name[384] = {};
-  char process_comm[16] = {};
+  char process_comm[PROCESS_COMM_CAPACITY] = {};
 };
 
 bool string_copy(char *output, size_t output_size, const char *value) {
@@ -235,12 +231,12 @@ bool parse_owner_user_id(int *owner_user_id) {
 }
 
 uint64_t process_scope_hash(const char *package_name, const char *user_id) {
-  uint64_t hash = UINT64_C(14695981039346656037);
+  uint64_t hash = FNV1A_OFFSET_BASIS;
   const char *parts[] = {package_name, "#", user_id};
   for (const char *part : parts) {
     for (auto cursor = reinterpret_cast<const unsigned char *>(part); *cursor != '\0'; ++cursor) {
       hash ^= *cursor;
-      hash *= UINT64_C(1099511628211);
+      hash *= FNV1A_PRIME;
     }
   }
   return hash;
@@ -269,10 +265,10 @@ bool infer_defaults(char **argv, StarterConfig *config) {
     return false;
   }
   const auto scope_hash =
-      static_cast<unsigned long long>(process_scope_hash(package_name, user_id) & UINT64_C(0xffffffffffff));
+      static_cast<unsigned long long>(process_scope_hash(package_name, user_id) & SCOPED_PROCESS_HASH_MASK);
   const int comm_length =
       snprintf(config->process_comm, sizeof(config->process_comm), SCOPED_PROCESS_TOKEN_FORMAT, scope_hash);
-  if (comm_length != 15) {
+  if (comm_length != static_cast<int>(sizeof(config->process_comm) - 1)) {
     fprintf(stderr, "fatal: failed to build scoped process token\n");
     return false;
   }
@@ -382,7 +378,7 @@ bool matches_server_process(const StarterConfig &config, pid_t pid) {
     }
   }
   uid_t uid = 0;
-  return read_process_uid(pid, &uid) && is_supported_starter_uid(uid);
+  return read_process_uid(pid, &uid) && is_supported_uid(uid);
 }
 
 // Cleanup is best effort. Only a matched target refusing SIGKILL blocks startup.
@@ -449,8 +445,8 @@ void exec_app_process(const StarterConfig &config) {
   }
 
   char *app_argv[] = {
-      const_cast<char *>("/system/bin/app_process"), classpath_arg, const_cast<char *>("/system/bin"), nice_name_arg,
-      const_cast<char *>(DEFAULT_MAIN_CLASS),        nullptr,
+      const_cast<char *>(APP_PROCESS_PATH), classpath_arg, const_cast<char *>("/system/bin"), nice_name_arg,
+      const_cast<char *>(DEFAULT_MAIN_CLASS), nullptr,
   };
 
   execv(app_argv[0], app_argv);
@@ -498,20 +494,20 @@ int main(int argc, char **argv) {
     return start_user_service(argc - 1, argv + 1);
   }
   const uid_t uid = getuid();
-  if (!is_supported_starter_uid(uid)) {
+  if (!is_supported_uid(uid)) {
     fprintf(stderr,
-            "fatal: priv-kit starter requires root (uid 0), system (uid 1000), "
-            "or shell (uid 2000); current uid=%u\n",
-            static_cast<unsigned int>(uid));
+            "fatal: priv-kit starter requires root (uid %u), system (uid %u), "
+            "or shell (uid %u); current uid=%u\n",
+            ROOT_UID, SYSTEM_UID, SHELL_UID, static_cast<unsigned int>(uid));
     return UNSUPPORTED_UID_EXIT_CODE;
   }
   if (argc != 1) {
     fprintf(stderr, "fatal: priv-kit starter does not accept arguments\n");
-    return 2;
+    return INVALID_STARTUP_INPUT_EXIT_CODE;
   }
   StarterConfig config;
   if (!infer_defaults(argv, &config)) {
-    return 2;
+    return INVALID_STARTUP_INPUT_EXIT_CODE;
   }
   printf("info: starter begin\n");
   fflush(stdout);
