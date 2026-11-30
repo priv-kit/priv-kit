@@ -51,7 +51,7 @@ private val publishedModuleNames = setOf(
 
 allprojects {
     group = "io.github.priv-kit"
-    version = "0.25.0" + if (!providers.environmentVariable("CI").isPresent) "-SNAPSHOT" else ""
+    version = "0.25.1" + if (!providers.environmentVariable("CI").isPresent) "-SNAPSHOT" else ""
 }
 
 subprojects {
